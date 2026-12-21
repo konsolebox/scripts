@@ -13,7 +13,7 @@
 #
 # This tool requires git.
 #
-# Copyright (c) 2024 konsolebox
+# Copyright (c) 2024-2026 konsolebox
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the “Software”), to deal
@@ -49,7 +49,7 @@ _ORIG_HEAD_REF=
 _TEMPORARY_BRANCH_NAME=
 _TOP_LEVEL_DIR=
 _VERBOSE=false
-_VERSION=2024.08.31
+_VERSION=2026.12.21
 
 function err {
 	printf '%s\n' "$1" 2>&1
@@ -207,13 +207,13 @@ function am_in_progress {
 
 function rebase_in_progress {
 	local git=${_TOP_LEVEL_DIR}/.git
-	[[ -e ${git}/rebase-apply && ! ${git}/rebase-apply/applying ||
-			-e ${git}/rebase-merge && ! ${git}/rebase-merge/interactive ]]
+	[[ -e ${git}/rebase-apply && ! -e ${git}/rebase-apply/applying ||
+			-e ${git}/rebase-merge && ! -e ${git}/rebase-merge/interactive ]]
 }
 
 function interactive_rebase_in_progress {
 	local git=${_TOP_LEVEL_DIR}/.git
-	[[ -e ${git}/rebase-merge && ${git}/rebase-merge/interactive ]]
+	[[ -e ${git}/rebase-merge && -e ${git}/rebase-merge/interactive ]]
 }
 
 function cherry_pick_in_progress {
