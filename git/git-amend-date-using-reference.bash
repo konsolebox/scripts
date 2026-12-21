@@ -10,7 +10,7 @@
 #
 # This tool requires git.
 #
-# Copyright (c) 2024 konsolebox
+# Copyright (c) 2024-2026 konsolebox
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the “Software”), to deal
@@ -32,12 +32,18 @@
 #
 # ------------------------------------------------------------------------------
 
+[ -n "${BASH_VERSION}" ] || {
+	echo "This script requires Bash."
+	exit 1
+}
+
 _DRY_RUN=false
+_EDIT_OPT=(--no-edit)
 _VERBOSE=false
-_VERSION=2024.07.12
+_VERSION=2026.12.21
 
 function err {
-	printf '%s\n' "${1-}" 2>&1
+	printf '%s\n' "${1-}" >&2
 	return "${2-1}"
 }
 
@@ -82,10 +88,11 @@ function show_usage_and_exit {
        ${basename//?/ } -h|--help|-V|--version
 
 Options:
-  -h, --help     Show this usage info and exit
-  -n, --dry-run  Don't make actual changes
-  -v, --verbose  Be verbose
-  -V, --version  Show version and exit"
+  -e, --[no-]edit  Edit commit
+  -h, --help       Show this usage info and exit
+  -n, --dry-run    Don't make actual changes
+  -v, --verbose    Be verbose
+  -V, --version    Show version and exit" >&2
 
 	exit 2
 }
@@ -95,6 +102,9 @@ function main {
 
 	while [[ $# -gt 0 ]]; do
 		case $1 in
+		-e|--edit|--no-edit)
+			_EDIT_OPT=("$1")
+			;;
 		-h|--help)
 			show_usage_and_exit
 			;;
@@ -138,7 +148,7 @@ function main {
 	date=$(call git show -s --format=%ci "${reference}") && [[ ${date} ]] || \
 		die "Failed to get date using '${reference}' as reference."
 
-	call --allow-dry-run git commit --amend --date="${date}" || \
+	call --allow-dry-run git commit --amend --date="${date}" "${_EDIT_OPT[@]}" || \
 		die "An error occurred while trying to update commit's date."
 }
 
