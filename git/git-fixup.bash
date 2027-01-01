@@ -13,7 +13,7 @@
 #
 # It was created with the help of Google AI.
 #
-# Copyright (c) 2026 konsolebox
+# Copyright (c) 2026-2027 konsolebox
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the “Software”), to deal
@@ -44,7 +44,7 @@ set +m -o pipefail && shopt -s lastpipe || exit
 
 _DRY_RUN=false
 _VERBOSE=false
-_VERSION=2026.12.21
+_VERSION=2027.01.01
 
 function warn {
 	printf 'Warning: %s\n' "${1-}" >&2
@@ -55,21 +55,39 @@ function die {
 	exit "${2-1}"
 }
 
+function get_opt_and_optarg {
+	OPT=$1 OPTARG= OPTSHIFT=0
+
+	if [[ $1 == -[!-]?* ]]; then
+		OPT=${1:0:2} OPTARG=${1:2}
+	elif [[ $1 == --*=* ]]; then
+		OPT=${1%%=*} OPTARG=${1#*=}
+	elif [[ ${2+.} ]]; then
+		OPTARG=$2 OPTSHIFT=1
+	else
+		die "No argument specified for '$1'."
+	fi
+
+	return 0
+}
+
 function show_usage_and_exit {
 	echo "Creates a fixup commit targeting the last commit of the file(s) being committed.
-Aborts if the files have different last commits.
+Aborts if the files have different last commits (unless -I is used).
 
 Usage: $0 [options] [--] [file...]
 
 Options:
-  -a, --all         Automatic staging
-  -e, --[no-]edit   Edit commit
-  -h, --help        Show this usage info and exit
-  -n, --dry-run     Don't make actual changes
-  -r, --autorebase  Run 'git rebase -i --autosquash' after committing
-  -R                Same as above but include '--autostash' as an option
-  -v, --verbose     Be verbose
-  -V, --version     Show version and exit" >&2
+  -a, --[no-]all     Automatic staging
+  -e, --[no-]edit    Edit commit
+  -h, --help         Show this usage info and exit
+  -I, --interactive  Pick target commit interactively
+  -l, --limit N      Max commits to show in interactive mode (default: 10)
+  -n, --dry-run      Don't make actual changes
+  -r, --autorebase   Run 'git rebase -i --autosquash' after committing
+  -R                 Same as above but include '--autostash' as an option
+  -v, --verbose      Be verbose
+  -V, --version      Show version and exit" >&2
 
 	exit 2
 }
@@ -139,11 +157,80 @@ function resolve_base_commit {
 	__=${commit}
 }
 
+function pick_interactive_commit {
+	local git_root=$1 limit=$2 all_exist choice date display_lines=() hash hashes=() has_history \
+			log_paths=() orig_path p1 p2 path spec subject tracked_specs=()
+	local -n _file_pairs=$3
+	__=
+
+	for path in "${!_file_pairs[@]}"; do
+		orig_path=${_file_pairs[${path}]}
+		has_history=false
+
+		if [[ $(call git -C "${git_root}" log -n1 --format=%H -- "${path}") ]]; then
+			log_paths+=("${path}")
+			has_history=true
+		fi
+
+		if [[ ${orig_path} && \
+				$(call git -C "${git_root}" log -n1 --format=%H -- "${orig_path}") ]]; then
+			log_paths+=("${orig_path}")
+			has_history=true
+		fi
+
+		if [[ ${has_history} == true ]]; then
+			tracked_specs+=("${path}|${orig_path}")
+		else
+			warn "File has no commit history: ${path}"
+		fi
+	done
+
+	[[ ${tracked_specs+.} ]] || \
+		die "None of the staged files have existing commit history to fix up."
+
+	while IFS=$'\t' read -r hash date subject; do
+		all_exist=true
+
+		for spec in "${tracked_specs[@]}"; do
+			p1=${spec%%|*} p2=${spec#*|}
+
+			if ! call --stdout=/dev/null --stderr=/dev/null git -C "${git_root}" cat-file -e \
+					"${hash}:${p1}"; then
+				if [[ -z ${p2} ]] || ! call --stdout=/dev/null --stderr=/dev/null git -C \
+						"${git_root}" cat-file -e "${hash}:${p2}"; then
+					all_exist=false
+					break
+				fi
+			fi
+		done
+
+		[[ ${all_exist} == true ]] || continue
+		hashes+=("${hash}")
+		display_lines+=("${hash:0:7} (${date}) ${subject}")
+		[[ ${#hashes[@]} -ge limit ]] && break
+	done < <(call git -C "${git_root}" log --format=$'%H\t%cr\t%s' HEAD -- "${log_paths[@]}")
+
+	[[ ${hashes+.} ]] || die "No valid commits found where all staged files exist."
+
+	local COLUMNS=1 PS3="Select commit to fixup: "
+
+	select choice in "${display_lines[@]}" "Abort"; do
+		if [[ ${choice} == "Abort" ]]; then
+			die "Aborted by user." 0
+		elif [[ ${choice} ]]; then
+			__=${hashes[REPLY - 1]}
+			return 0
+		else
+			warn "Invalid selection. Enter a number from 1 to $(( ${#display_lines[@]} + 1 ))."
+		fi
+	done
+}
+
 function main {
 	local all_opt=() autorebase=false autostash_opt=() base_commit commit_args=() edit_opt=() \
-			entries file git_root last_commit orig_path path status target_commit= \
-			target_commit_file= i j __
-	local -A reference_files=()
+			entries file git_root interactive=false last_commit limit=10 orig_path path status \
+			target_commit= target_commit_file= i j __
+	local -A reference_files=() file_pairs=()
 
 	while [[ $# -gt 0 ]]; do
 		case $1 in
@@ -155,6 +242,15 @@ function main {
 			;;
 		-h|--help)
 			show_usage_and_exit
+			;;
+		-I|--interactive)
+			interactive=true
+			;;
+		-l|--limit|--limit=*)
+			get_opt_and_optarg "${@:1:2}"
+			[[ ${OPTARG} =~ ^[1-9][0-9]*$ ]] || die "Option '${OPT}' requires a positive integer."
+			limit=${OPTARG}
+			shift "${OPTSHIFT}"
 			;;
 		-n|--dry-run)
 			_DRY_RUN=true
@@ -203,31 +299,39 @@ function main {
 
 		if [[ ${status} == [MARCD]? ]]; then
 			reference_files[${path}]=.
+			file_pairs[${path}]=
 
 			if [[ ${status} == [RC]? ]]; then
 				orig_path=${entries[++i]-}
 				[[ ${orig_path} ]] || die "Original path not provided from git output."
 				reference_files[${orig_path}]=.
+				file_pairs[${path}]=${orig_path}
 			fi
 		fi
 	done
 
-	[[ ${#reference_files[@]} -gt 0 ]] || die "No staged files found to use for reference."
+	[[ ${file_pairs+.} ]] || die "No staged files found to use for reference."
 
-	for file in "${!reference_files[@]}"; do
-		last_commit=$(call git -C "${git_root}" log -n1 --format=%H -- "${file}") || return
+	if [[ ${interactive} == true ]]; then
+		pick_interactive_commit "${git_root}" "${limit}" file_pairs
+		target_commit=$__
+	else
+		for file in "${!reference_files[@]}"; do
+			last_commit=$(call git -C "${git_root}" log -n1 --format=%H -- "${file}") || return
 
-		if [[ -z ${last_commit} ]]; then
-			warn "File has no commit history: ${file}"
-		elif [[ -z ${target_commit} ]]; then
-			target_commit=${last_commit}
-			target_commit_file=${file}
-		elif [[ ${target_commit} != "${last_commit}" ]]; then
-			die "Files have different last commits: ${target_commit_file} (${target_commit}), ${file} (${last_commit})"
-		fi
-	done
+			if [[ -z ${last_commit} ]]; then
+				warn "File has no commit history: ${file}"
+			elif [[ -z ${target_commit} ]]; then
+				target_commit=${last_commit}
+				target_commit_file=${file}
+			elif [[ ${target_commit} != "${last_commit}" ]]; then
+				die "Files have different last commits: ${target_commit_file} (${target_commit}), ${file} (${last_commit})"
+			fi
+		done
 
-	[[ ${target_commit} ]] || die "None of the staged files have existing commit history to fix up."
+		[[ ${target_commit} ]] || \
+			die "None of the staged files have existing commit history to fix up."
+	fi
 
 	echo "Creating fixup for ${target_commit}."
 	call --allow-dry-run git commit "${all_opt[@]}" "${edit_opt[@]}" --fixup="${target_commit}" -- \
